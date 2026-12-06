@@ -1,0 +1,7 @@
+# wips sender (wips_gui.py / wips_pipeline.py)
+#   .venv/bin/pip install -r requirements-wips.txt
+# System packages: sudo apt install -y pigz openssh-client
+PySide6>=6.6,!=6.12.0
+xxhash        # blitcp's default hash
+paramiko      # SSH (transfers and NAS checks)
+keyring       # SSH password in the GNOME keyring
