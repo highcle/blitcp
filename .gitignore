@@ -61,3 +61,7 @@ k8s/traffic/__pycache__/
 # k8s/ is deployment material kept only in the working tree (CLAUDE.md:
 # never committed). Untracked 2026-11-05; history is not rewritten.
 k8s/
+
+.vscode/
+.venv/
+*.desktop
