@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=wips sender
+Name[ja]=wips sender（SSH圧縮転送）
+Comment=Send the microSD /wips folder and a pigz .tar.gz archive to the NAS over SSH
+Comment[ja]=microSDの/wipsフォルダと圧縮アーカイブをNASへSSHで送信
+Exec=@APP_DIR@/.venv/bin/python @APP_DIR@/wips_gui.py
+Path=@APP_DIR@
+Icon=@APP_DIR@/assets/blitcp-logo.png
+Terminal=false
+Categories=Network;FileTransfer;
+Keywords=wips;ssh;transfer;sd;backup;NAS;転送;
+StartupNotify=true
+StartupWMClass=wips-sender
