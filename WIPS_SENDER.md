@@ -22,7 +22,11 @@ cd ~/apps/blitcp
 ```
 
 `install_wips.sh` が行うこと:
-- `apt` で `python3-venv python3-pip pigz openssh-client libxcb-cursor0 gnome-keyring` を導入（未導入のものだけ）
+- 既存の `python3` / `ssh` をそのまま使う。足りない場合だけ `apt` で
+  `python3.X-venv`（venv が作れないとき）・`pigz`・`libxcb-cursor0` を導入
+- `apt-get update` が一部のリポジトリで失敗（404 など）しても止まらず、警告して続行
+- 失敗したときは原因の行・コマンドを表示し、Enter を押すまで画面を閉じない。
+  出力はすべて `install_wips.log` に残る
 - `.venv` を作り `requirements-wips.txt`（PySide6 / paramiko / keyring / xxhash）を導入
 - `~/.local/share/applications/wips-sender.desktop` を、このフォルダのパスで生成
 

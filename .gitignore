@@ -65,3 +65,5 @@ k8s/
 .vscode/
 .venv/
 *.desktop
+# wips sender installer log
+install_wips.log
