@@ -50,6 +50,7 @@ class _Bridge(QObject, wp.Callbacks):
     """Pipeline callbacks (worker thread) → Qt signals (UI thread)."""
     sig_phase = Signal(str)
     sig_progress = Signal(float, float, str)
+    sig_overall = Signal(float)
     sig_log = Signal(str)
 
     def phase(self, name):
@@ -57,6 +58,9 @@ class _Bridge(QObject, wp.Callbacks):
 
     def progress(self, pct, speed_bps, detail=""):
         self.sig_progress.emit(float(pct), float(speed_bps), detail)
+
+    def overall(self, pct):
+        self.sig_overall.emit(float(pct))
 
     def log(self, line):
         self.sig_log.emit(line)
@@ -282,7 +286,7 @@ class WipsWindow(QWidget):
         self.phase_lbl.setFont(f)
         self.bar = QProgressBar()
         self.bar.setRange(0, 1000)
-        self.bar.setFormat("%p%")
+        self.bar.setFormat("全体 %p%")
         self.speed_lbl = QLabel("速度: —")
         self.detail_lbl = QLabel("")
         self.elapsed_lbl = QLabel("")
@@ -627,6 +631,7 @@ class WipsWindow(QWidget):
         bridge = _Bridge()
         bridge.sig_phase.connect(self._on_phase)
         bridge.sig_progress.connect(self._on_progress)
+        bridge.sig_overall.connect(self._on_overall)
         bridge.sig_log.connect(self._log)
         self.worker = Worker(fn, bridge)
         self.worker.finished_ok.connect(self._on_ok)
@@ -687,16 +692,18 @@ class WipsWindow(QWidget):
 
     def _on_phase(self, name):
         self.phase_lbl.setText(name)
-        self.bar.setValue(0)
         self.speed_lbl.setText("速度: —")
         self.detail_lbl.setText("")
         self._log(f"▶ {name}")
 
-    def _on_progress(self, pct, speed, detail):
+    def _on_overall(self, pct):
         self.bar.setValue(int(pct * 10))
+
+    def _on_progress(self, pct, speed, detail):
+        # The bar shows the whole job; the current step's % goes in the text.
         if speed:
             self.speed_lbl.setText("速度: " + fmt_speed(speed))
-        self.detail_lbl.setText(detail)
+        self.detail_lbl.setText(f"この工程 {pct:.0f}%" + (f"  ·  {detail}" if detail else ""))
 
     def _on_ok(self, result):
         self.phase_lbl.setText("完了")

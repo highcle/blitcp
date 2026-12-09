@@ -543,12 +543,42 @@ def run_engine(argv, on_event=None, on_log=None, cancel=None, password=None):
 class Callbacks:
     """Override what you need. Called from the worker thread."""
     def phase(self, name): pass
-    def progress(self, pct, speed_bps, detail=""): pass
+    def progress(self, pct, speed_bps, detail=""): pass   # current step
+    def overall(self, pct): pass                            # whole job, 0-100
     def log(self, line): pass
 
 
-def _engine_event_to_progress(cb, ev):
+class _Overall:
+    """Whole-job percentage from weighted steps (weights ~ bytes each step
+    moves). Never goes backwards, even when a weight is corrected later."""
+
+    def __init__(self, cb, weights):
+        self.cb, self.w, self.i, self.best = cb, list(weights), 0, 0.0
+
+    def step(self, i):
+        self.i = i
+        self.update(0.0)
+
+    def update(self, frac):
+        tot = sum(self.w) or 1
+        done = sum(self.w[:self.i]) + self.w[self.i] * min(max(frac, 0.0), 1.0)
+        self.best = max(self.best, min(100.0, done / tot * 100))
+        self.cb.overall(self.best)
+
+
+# Share of a transfer step given to the post-copy verify pass.
+VERIFY_SHARE = 0.15
+
+
+def _engine_event_to_progress(cb, ev, sub=None, verify=False):
     t = ev.get("t")
+    if sub is not None:
+        pct = (ev.get("pct") or 0.0) / 100
+        copy_w = 1 - VERIFY_SHARE if verify else 1.0
+        if t in ("progress", "done"):
+            sub(pct * copy_w)
+        elif t == "verify":
+            sub(copy_w + pct * VERIFY_SHARE)
     if t in ("progress", "done"):
         detail = ""
         if ev.get("files_total"):
@@ -563,12 +593,14 @@ def _engine_event_to_progress(cb, ev):
                     f"検証 {ev.get('files_done', 0)}/{ev.get('files_total', 0)}")
 
 
-def _transfer(cfg, src, dst, side, cb, cancel, what, password):
+def _transfer(cfg, src, dst, side, cb, cancel, what, password, sub=None):
     # --no-cache: no .blitcp_dedup.db left in the NAS folders.
     argv = [src, dst, "--no-cache"] + _ssh_args(cfg, side, password)
-    if not cfg.get("verify", True):
+    verify = cfg.get("verify", True)
+    if not verify:
         argv.append("--no-verify")
-    rc = run_engine(argv, lambda ev: _engine_event_to_progress(cb, ev),
+    rc = run_engine(argv,
+                    lambda ev: _engine_event_to_progress(cb, ev, sub, verify),
                     cb.log, cancel, password)
     if rc != 0:
         raise PipelineError(f"{what}に失敗しました (blitcp exit {rc})。"
@@ -667,12 +699,17 @@ def run_send(cfg, source, bus, password=None, cb=None, cancel=None):
                 raise PipelineError(f"{TMP_DIR} の空き容量が不足しています "
                                     f"(空き {_gb(free)} < 元データ {_gb(total)})")
 
-            cb.phase("圧縮中")
+            # Overall bar: compress (reads `total`), raw (`total`), archive
+            # (estimated as `total` until its real size is known).
+            ov = _Overall(cb, [total, total, total])
+            ov.step(0)
+            cb.phase("圧縮中 (1/3)")
             tmp_path = os.path.join(TMP_DIR, pl["archive"])
             cb.log(f"tar | pigz -{cfg.get('pigz_level', 6)} → {tmp_path}")
 
             def arc_prog(done, tot, speed):
                 pct = min(99.9, done / tot * 100) if tot else 0.0
+                ov.update(pct / 100)
                 cb.progress(pct, speed, f"{done / 1e9:.2f} / {(tot or 0) / 1e9:.2f} GB")
 
             make_archive(source, tmp_path, cfg.get("pigz_level", 6),
@@ -680,6 +717,8 @@ def run_send(cfg, source, bus, password=None, cb=None, cancel=None):
                          arcname=pl["name"])
             size = os.path.getsize(tmp_path)
             cb.progress(100.0, 0.0, "")
+            ov.w[2] = size
+            ov.update(1.0)
             cb.log(f"圧縮完了: {pl['archive']} ({_gb(size)}, "
                    f"{size / total * 100 if total else 0:.0f}%)")
             if pl["arch_df"] and pl["arch_df"][2] < size:
@@ -687,15 +726,18 @@ def run_send(cfg, source, bus, password=None, cb=None, cancel=None):
                                     f"(空き {_gb(pl['arch_df'][2])} < {_gb(size)})")
 
             staged = True               # from here on, failure means cleanup
-            cb.phase("生データ転送中")
+            ov.step(1)
+            cb.phase("生データ転送中 (2/3)")
             cb.log(f"{source}/ → {pl['raw_stage']} (一時名)")
             _transfer(cfg, source, _target(cfg, pl["raw_stage"]), "dst",
-                      cb, cancel, "生データ転送", password)
+                      cb, cancel, "生データ転送", password, ov.update)
 
-            cb.phase("アーカイブ転送中")
+            ov.step(2)
+            cb.phase("アーカイブ転送中 (3/3)")
             cb.log(f"{tmp_path} → {pl['arch_stage']}/ (一時名)")
             _transfer(cfg, tmp_path, _target(cfg, pl["arch_stage"] + "/"), "dst",
-                      cb, cancel, "アーカイブ転送", password)
+                      cb, cancel, "アーカイブ転送", password, ov.update)
+            ov.update(1.0)
             if cancel is not None and cancel.is_set():
                 raise Cancelled()
 
@@ -777,10 +819,13 @@ def run_receive(cfg, remote_path, local_dir, password=None, cb=None, cancel=None
     dest = os.path.join(local_dir, posixpath.basename(remote_path)) if is_dir \
         else local_dir
     os.makedirs(dest, exist_ok=True)
+    ov = _Overall(cb, [1])
+    ov.step(0)
     cb.phase("受信中")
     cb.log(f"{remote_path} → {dest}")
     _transfer(cfg, _target(cfg, remote_path), dest, "src", cb, cancel,
-              "受信", password)
+              "受信", password, ov.update)
+    ov.update(1.0)
     cb.phase("完了")
 
 
@@ -788,16 +833,21 @@ def run_receive(cfg, remote_path, local_dir, password=None, cb=None, cancel=None
 class _PrintCallbacks(Callbacks):
     def __init__(self):
         self._last = 0.0
+        self._overall = 0.0
 
     def phase(self, name):
         print(f"\n== {name}", flush=True)
+
+    def overall(self, pct):
+        self._overall = pct
 
     def progress(self, pct, speed_bps, detail=""):
         now = time.monotonic()
         if now - self._last < 1.0 and pct < 100:
             return
         self._last = now
-        print(f"  {pct:5.1f}%  {speed_bps / 1e6:7.1f} MB/s  {detail}", flush=True)
+        print(f"  全体 {self._overall:5.1f}%  工程 {pct:5.1f}%  "
+              f"{speed_bps / 1e6:7.1f} MB/s  {detail}", flush=True)
 
     def log(self, line):
         print(f"  {line}", flush=True)
